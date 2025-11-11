@@ -1,0 +1,30 @@
+# ===========================================================
+#  GisulMatch Celery Worker Dockerfile (with FAISS support)
+# ===========================================================
+FROM python:3.12-slim
+
+# Install system dependencies for conversions/OCR
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice \
+    poppler-utils \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    antiword \
+    fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python dependencies first (cache layer)
+COPY ./backend/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
+
+# Copy backend source
+COPY ./backend /app
+
+ENV PYTHONUNBUFFERED=1
+ENV CELERY_BROKER_URL=redis://redis:6379/0
+ENV CELERY_RESULT_BACKEND=redis://redis:6379/0
+
+CMD ["celery", "-A", "tasks", "worker", "--loglevel=INFO"]
