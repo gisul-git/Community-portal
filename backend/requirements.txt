@@ -10,7 +10,8 @@ passlib[bcrypt]
 pyjwt
 aiofiles
 openai
-sendgrid
+boto3
+botocore
 celery[redis]
 redis
 pdfplumber
@@ -25,3 +26,6 @@ six>=1.16.0
 pdfminer.six==20250506
 reportlab
 openpyxl
+xlrd
+authlib
+httpx

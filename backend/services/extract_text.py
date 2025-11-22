@@ -1,7 +1,6 @@
 
 
 import pdfplumber
-from docx import Document
 import io
 import logging
 import os
@@ -10,17 +9,6 @@ import re
 import tempfile
 import subprocess
 from pathlib import Path
-
-MAMMOTH_AVAILABLE = False
-
-try:
-    import mammoth
-    MAMMOTH_AVAILABLE = True
-    print("✅ mammoth library is installed")
-except ImportError:
-    MAMMOTH_AVAILABLE = False
-    print("⚠️  mammoth not installed. .docx extraction may be limited.")
-    print("   Install with: pip install mammoth")
 
 OCR_AVAILABLE = False
 TESSERACT_INSTALLED = False
@@ -55,6 +43,27 @@ except ImportError:
     print("⚠️  pdf2image not installed. Scanned PDF OCR will be limited.")
     print("   Install with: pip install pdf2image")
     print("   Note: On Linux, you may also need: sudo apt-get install poppler-utils")
+
+EXCEL_AVAILABLE = False
+try:
+    import openpyxl
+    EXCEL_AVAILABLE = True
+    print("✅ Excel support (openpyxl) is available")
+except ImportError:
+    EXCEL_AVAILABLE = False
+    print("⚠️  openpyxl not installed. Excel file support will be limited.")
+    print("   Install with: pip install openpyxl")
+
+# For older .xls files
+XLS_AVAILABLE = False
+try:
+    import xlrd
+    XLS_AVAILABLE = True
+    print("✅ Legacy Excel support (xlrd) is available")
+except ImportError:
+    XLS_AVAILABLE = False
+    print("⚠️  xlrd not installed. Legacy .xls file support will be limited.")
+    print("   Install with: pip install xlrd")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -167,105 +176,6 @@ def ocr_pdf_file(pdf_path: str) -> str:
     except Exception as e:
         logger.warning(f"⚠️ OCR extraction from PDF failed: {e}")
         return ""
-
-def extract_text_from_doc(file_path: str = None, file_bytes: bytes = None, filename: str = None) -> str:
-    
-    text = ""
-    temp_path = None
-    
-    try:
-        if filename:
-            file_lower = filename.lower()
-        elif file_path:
-            file_lower = file_path.lower()
-        else:
-            logger.warning("⚠️ No filename or file_path provided for Word document extraction.")
-            return ""
-        
-        if file_lower.endswith(".docx"):
-            if not MAMMOTH_AVAILABLE:
-                logger.warning("⚠️ mammoth not available, falling back to python-docx")
-                if file_bytes:
-                    doc = Document(io.BytesIO(file_bytes))
-                    text = "\n".join([paragraph.text for paragraph in doc.paragraphs])
-                else:
-                    logger.error("⚠️ No file_bytes provided for .docx extraction")
-                    return ""
-            else:
-                if file_bytes:
-                    docx_file = io.BytesIO(file_bytes)
-                    result = mammoth.extract_raw_text(docx_file)
-                    text = result.value
-                elif file_path:
-                    with open(file_path, "rb") as docx_file:
-                        result = mammoth.extract_raw_text(docx_file)
-                        text = result.value
-                else:
-                    logger.error("⚠️ No file_bytes or file_path provided for .docx extraction")
-                    return ""
-                    
-        elif file_lower.endswith(".doc"):
-            logger.warning("📄 Legacy .doc file detected, converting to PDF via LibreOffice...")
-            source_doc_path = None
-
-            if file_path and os.path.exists(file_path):
-                source_doc_path = file_path
-            elif file_bytes:
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".doc") as temp_file:
-                    temp_file.write(file_bytes)
-                    source_doc_path = temp_file.name
-            else:
-                logger.error("⚠️ No file_path or file_bytes provided for .doc extraction")
-                return ""
-
-            temp_path = source_doc_path if source_doc_path != file_path else None
-
-            pdf_path = convert_doc_to_pdf(source_doc_path)
-            if not pdf_path or not os.path.exists(pdf_path):
-                logger.warning(f"⚠️ LibreOffice conversion failed for {filename or file_path or 'unknown'}")
-                return ""
-
-            text = extract_text_from_pdf(pdf_path)
-
-            if not text:
-                logger.warning(f"⚠️ Conversion produced PDF but no text could be extracted for {filename or file_path or 'unknown'}")
-                text = ""
-
-            try:
-                if os.path.exists(pdf_path):
-                    os.remove(pdf_path)
-                    pdf_dir = Path(pdf_path).parent
-                    if pdf_dir.exists():
-                        try:
-                            os.rmdir(pdf_dir)
-                        except Exception:
-                            pass
-            except Exception as cleanup_err:
-                logger.debug(f"PDF cleanup warning: {cleanup_err}")
-        else:
-            logger.warning("⚠️ Not a Word document format.")
-            return ""
-            
-    except Exception as e:
-        logger.warning(f"⚠️ Word file extraction failed: {e}")
-        import traceback
-        logger.error(traceback.format_exc())
-        return ""
-    finally:
-        if temp_path and os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except Exception:
-                pass
-    
-    cleaned_text = clean_text(text)
-    
-    if not cleaned_text:
-        logger.warning(f"⚠️ Could not extract text from file: {filename or file_path or 'unknown'}")
-    else:
-        logger.info(f"✅ Extracted {len(cleaned_text)} characters from {filename or file_path or 'unknown'}")
-    
-    return cleaned_text
 
 def extract_text_with_ocr(image_bytes: bytes) -> str:
     
@@ -424,6 +334,98 @@ def extract_text_from_bytes(filename: str, file_bytes: bytes) -> str:
                         os.unlink(temp_doc_path)
                     except Exception:
                         pass
+        
+        elif file_lower.endswith(('.xlsx', '.xls')):
+            logger.info(f"📊 Detected Excel file: {filename}")
+            
+            if file_lower.endswith('.xlsx'):
+                # Handle .xlsx files using openpyxl
+                if not EXCEL_AVAILABLE:
+                    raise ValueError("Excel support not available. Please install openpyxl: pip install openpyxl")
+                
+                try:
+                    workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+                    text_parts = []
+                    
+                    for sheet_name in workbook.sheetnames:
+                        sheet = workbook[sheet_name]
+                        text_parts.append(f"Sheet: {sheet_name}\n")
+                        
+                        for row in sheet.iter_rows(values_only=True):
+                            row_text = []
+                            for cell in row:
+                                if cell is not None:
+                                    cell_str = str(cell).strip()
+                                    if cell_str:
+                                        row_text.append(cell_str)
+                            
+                            if row_text:
+                                text_parts.append(" | ".join(row_text) + "\n")
+                        
+                        text_parts.append("\n")
+                    
+                    workbook.close()
+                    text = "".join(text_parts).strip()
+                    
+                    if text:
+                        logger.info(f"✅ Extracted {len(text)} characters from Excel file")
+                        return clean_text(text)
+                    else:
+                        logger.warning("⚠️ Excel file appears to be empty")
+                        return ""
+                        
+                except Exception as excel_err:
+                    logger.error(f"❌ Excel extraction failed: {excel_err}")
+                    raise ValueError(f"Failed to extract text from Excel file: {excel_err}")
+            
+            else:
+                # Handle legacy .xls files using xlrd
+                if not XLS_AVAILABLE:
+                    raise ValueError("Legacy Excel support not available. Please install xlrd: pip install xlrd")
+                
+                try:
+                    workbook = xlrd.open_workbook(file_contents=file_bytes)
+                    text_parts = []
+                    
+                    for sheet in workbook.sheets():
+                        text_parts.append(f"Sheet: {sheet.name}\n")
+                        
+                        for row_idx in range(sheet.nrows):
+                            row_values = []
+                            for col_idx in range(sheet.ncols):
+                                cell = sheet.cell(row_idx, col_idx)
+                                cell_value = cell.value
+                                
+                                if cell.ctype == xlrd.XL_CELL_DATE:
+                                    # Handle date cells
+                                    try:
+                                        date_tuple = xlrd.xldate_as_tuple(cell_value, workbook.datemode)
+                                        cell_value = f"{date_tuple[0]}-{date_tuple[1]:02d}-{date_tuple[2]:02d}"
+                                    except:
+                                        cell_value = str(cell_value)
+                                elif cell_value is not None:
+                                    cell_value = str(cell_value).strip()
+                                
+                                if cell_value:
+                                    row_values.append(cell_value)
+                            
+                            if row_values:
+                                text_parts.append(" | ".join(row_values) + "\n")
+                        
+                        text_parts.append("\n")
+                    
+                    text = "".join(text_parts).strip()
+                    
+                    if text:
+                        logger.info(f"✅ Extracted {len(text)} characters from legacy Excel file")
+                        return clean_text(text)
+                    else:
+                        logger.warning("⚠️ Excel file appears to be empty")
+                        return ""
+                        
+                except Exception as xls_err:
+                    logger.error(f"❌ Legacy Excel extraction failed: {xls_err}")
+                    raise ValueError(f"Failed to extract text from Excel file: {xls_err}")
         
         else:
             logger.info(f"📄 Attempting to decode as plain text: {filename}")

@@ -8,7 +8,11 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-mongo_uri = os.getenv("MONGO_URI")
+# MongoDB URI - use service name in Docker network (mongo:27017) or env variable
+# For Docker: mongodb://mongo:27017
+# For local dev: mongodb://localhost:27017
+default_mongo_uri = "mongodb://mongo:27017"  # Docker service name
+mongo_uri = os.getenv("MONGO_URI", default_mongo_uri)
 db_name = os.getenv("MONGO_DB_NAME", "resume_app")
 
 connection_options = {
@@ -42,3 +46,7 @@ if __name__ == "__main__":
 admin_users = db["admin_users"]
 trainer_profiles = db["trainer_profiles"]
 admin_sessions = db["admin_sessions"]
+customer_users = db["customer_users"]
+customer_sessions = db["customer_sessions"]
+activity_logs = db["activity_logs"]
+customer_requirements = db["customer_requirements"]

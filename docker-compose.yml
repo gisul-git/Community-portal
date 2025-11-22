@@ -10,17 +10,18 @@ services:
       dockerfile: backend/Dockerfile
     container_name: gisulmatch-backend
     restart: always
-    ports:
-      - "8000:8000"
+    # Port not exposed - accessed via reverse proxy at community.gisul.co.in
+    expose:
+      - "8000"
     env_file:
       - backend/.env
-      - backend/.env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
     depends_on:
       - mongo
       - redis
     volumes:
-      - ./backend:/app
-      - faiss_data:/app/data
+      - faiss_data:/app/backend/data
     networks:
       - gisulmatch_net
 
@@ -34,14 +35,20 @@ services:
     container_name: gisulmatch-worker
     restart: always
     depends_on:
-      - backend
-      - redis
-      - mongo
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+      mongo:
+        condition: service_started
     env_file:
-     - backend/.env
+      - backend/.env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
     volumes:
-      - ./backend:/app
-      - faiss_data:/app/data
+      - faiss_data:/app/backend/data
     networks:
       - gisulmatch_net
 
@@ -54,8 +61,9 @@ services:
       dockerfile: frontend/Dockerfile
     container_name: gisulmatch-frontend
     restart: always
-    ports:
-      - "5173:80"
+    # Port not exposed - accessed via reverse proxy at community.gisul.co.in
+    expose:
+      - "80"
     depends_on:
       - backend
     networks:
@@ -68,24 +76,39 @@ services:
     image: redis:7-alpine
     container_name: gisulmatch-redis
     restart: always
-    ports:
-      - "6379:6379"
+    # Port not exposed - internal service only
+    expose:
+      - "6379"
     volumes:
       - redis_data:/data
     networks:
       - gisulmatch_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
   # -----------------------------------------------------------
-  # MongoDB
+  # MongoDB (Auto-import JSON data)
   # -----------------------------------------------------------
   mongo:
     image: mongo:6
     container_name: gisulmatch-mongo
     restart: always
-    ports:
-      - "27017:27017"
+    # Port not exposed - internal service only (access via backend if needed)
+    expose:
+      - "27017"
     volumes:
+      # Persistent storage - data survives container restarts/removals
       - mongo_data:/data/db
+      # Auto-import JSON dumps into resume_app database (read-only, only on first init)
+      - ./resume_app.trainer_profiles.json:/docker-entrypoint-initdb.d/resume_app.trainer_profiles.json:ro
+      - ./resume_app.admin_users.json:/docker-entrypoint-initdb.d/resume_app.admin_users.json:ro
+      - ./resume_app.admin_sessions.json:/docker-entrypoint-initdb.d/resume_app.admin_sessions.json:ro
+      - ./resume_app.customer_users.json:/docker-entrypoint-initdb.d/resume_app.customer_users.json:ro
+      - ./resume_app.customer_sessions.json:/docker-entrypoint-initdb.d/resume_app.customer_sessions.json:ro
+      - ./resume_app.jd_search_cache.json:/docker-entrypoint-initdb.d/resume_app.jd_search_cache.json:ro
     networks:
       - gisulmatch_net
 
@@ -97,6 +120,11 @@ networks:
     driver: bridge
 
 volumes:
+  # Named volumes - persist data even when containers are removed
+  # Data is stored in Docker's volume directory (survives docker-compose down)
   mongo_data:
+    driver: local
   redis_data:
+    driver: local
   faiss_data:
+    driver: local

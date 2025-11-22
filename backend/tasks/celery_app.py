@@ -5,12 +5,15 @@ For production (Linux/Docker), remove --pool=solo and use the default prefork po
 """
 
 from celery import Celery
-from celery.signals import worker_process_init, worker_ready, task_prerun, task_postrun
+from celery.signals import worker_process_init, worker_ready, task_prerun, task_postrun, task_received
 import os
 from dotenv import load_dotenv
 load_dotenv()
 
-redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+# Redis URL - use service name in Docker network (redis:6379) or env variable
+# Docker compose sets REDIS_URL=redis://redis:6379/0
+# For local dev: redis://localhost:6379/0
+redis_url = os.getenv("REDIS_URL", "redis://redis:6379/0")  # Default to Docker service name
 
 cel = Celery("ea_worker", broker=redis_url, backend=redis_url)
 
@@ -23,9 +26,9 @@ cel.conf.task_always_eager = False  # Ensure tasks run in background
 cel.conf.task_acks_late = True  # Acknowledge tasks after completion
 cel.conf.task_reject_on_worker_lost = True  # Reject tasks if worker dies
 
-# Auto-discover tasks from the 'tasks' module
+# Auto-discover tasks from the 'tasks.tasks' module
 # This tells Celery which modules to import when the worker starts
-cel.conf.imports = ('tasks',)
+cel.conf.imports = ('tasks.tasks',)
 
 # Logging configuration
 cel.conf.worker_log_format = "[%(asctime)s: %(levelname)s/%(processName)s] %(message)s"
@@ -37,7 +40,7 @@ cel.conf.worker_task_log_format = "[%(asctime)s: %(levelname)s/%(processName)s][
 def register_tasks():
     """Explicitly register tasks module"""
     try:
-        import tasks  # This will register all tasks decorated with @cel.task
+        from tasks import tasks  # This will register all tasks decorated with @cel.task
         print("✅ Tasks module imported and registered successfully")
         print(f"   Registered tasks: {[k for k in cel.tasks.keys() if not k.startswith('celery.')]}")
         return True
@@ -68,6 +71,14 @@ def cleanup_on_worker_start(sender=None, **kwargs):
 @worker_ready.connect
 def cleanup_on_worker_ready(sender=None, **kwargs):
     """Cancel all pending tasks and purge queue when Celery worker is ready"""
+    # Only purge on startup if explicitly enabled via environment variable
+    # This prevents purging tasks that are queued while worker is starting
+    purge_on_startup = os.getenv("CELERY_PURGE_ON_STARTUP", "false").lower() == "true"
+    
+    if not purge_on_startup:
+        print("ℹ️ Skipping queue purge on startup (set CELERY_PURGE_ON_STARTUP=true to enable)")
+        return
+    
     print("🔄 Cleaning up pending tasks and queue on worker ready...")
     
     try:
@@ -153,12 +164,30 @@ def cleanup_on_worker_ready(sender=None, **kwargs):
     
     print("✅ Worker ready cleanup completed")
 
+@task_received.connect
+def on_task_received(sender=None, **kwargs):
+    """Log when a task is received by the worker"""
+    try:
+        request = kwargs.get('request', {})
+        task_id = request.get('id', 'unknown')
+        task_name = request.get('task', 'unknown')
+        print(f"📥 Task received: {task_name} (ID: {task_id})")
+    except Exception as e:
+        print(f"⚠️ Error in task_received handler: {e}")
+
 @task_prerun.connect
 def cleanup_before_task(sender=None, **kwargs):
-    """Clean up before each task runs"""
+    """Clean up before each task runs and log task start"""
     import threading
     import gc
     import logging
+    
+    try:
+        task_id = kwargs.get('task_id', 'unknown')
+        task_name = kwargs.get('task', {}).__name__ if hasattr(kwargs.get('task'), '__name__') else 'unknown'
+        print(f"▶️ Task starting: {task_name} (ID: {task_id})")
+    except Exception as e:
+        print(f"⚠️ Error logging task start: {e}")
     
     gc.collect()
     
@@ -169,6 +198,15 @@ def cleanup_before_task(sender=None, **kwargs):
 
 @task_postrun.connect
 def cleanup_after_task(sender=None, **kwargs):
-    """Clean up after each task completes"""
+    """Clean up after each task completes and log task completion"""
     import gc
+    
+    try:
+        task_id = kwargs.get('task_id', 'unknown')
+        task_name = kwargs.get('task', {}).__name__ if hasattr(kwargs.get('task'), '__name__') else 'unknown'
+        state = kwargs.get('state', 'unknown')
+        print(f"✅ Task completed: {task_name} (ID: {task_id}, State: {state})")
+    except Exception as e:
+        print(f"⚠️ Error logging task completion: {e}")
+    
     gc.collect()
